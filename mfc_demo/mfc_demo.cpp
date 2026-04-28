@@ -9,6 +9,7 @@
 #define MAX_LOADSTRING 100
 
 #define CELL_SIZE 30
+#define STATUS_BAR_HEIGHT 30
 
 enum GameState
 {
@@ -47,6 +48,7 @@ void RevealCell(int x, int y);
 void CheckWin();
 void GameOver(bool bWon);
 void ResizeWindowToFit(HWND hWnd);
+void DrawStatusBar(HDC hdc, int nClientWidth);
 
 int APIENTRY wWinMain(_In_ HINSTANCE hInstance,
                      _In_opt_ HINSTANCE hPrevInstance,
@@ -131,7 +133,7 @@ void ResizeWindowToFit(HWND hWnd)
     rectClient.left = 0;
     rectClient.top = 0;
     rectClient.right = g_nWidth * CELL_SIZE;
-    rectClient.bottom = g_nHeight * CELL_SIZE;
+    rectClient.bottom = g_nHeight * CELL_SIZE + STATUS_BAR_HEIGHT;
 
     AdjustWindowRect(&rectClient, GetWindowLong(hWnd, GWL_STYLE), TRUE);
 
@@ -313,11 +315,53 @@ void GameOver(bool bWon)
     }
 }
 
+void DrawStatusBar(HDC hdc, int nClientWidth)
+{
+    RECT rectStatus;
+    rectStatus.left = 0;
+    rectStatus.top = 0;
+    rectStatus.right = nClientWidth;
+    rectStatus.bottom = STATUS_BAR_HEIGHT;
+
+    FillRect(hdc, &rectStatus, (HBRUSH)GetSysColorBrush(COLOR_3DFACE));
+
+    HPEN hPenDark = CreatePen(PS_SOLID, 1, GetSysColor(COLOR_3DSHADOW));
+    HPEN hPenLight = CreatePen(PS_SOLID, 1, GetSysColor(COLOR_3DHILIGHT));
+    HPEN hOldPen = (HPEN)SelectObject(hdc, hPenDark);
+
+    MoveToEx(hdc, 0, STATUS_BAR_HEIGHT - 1, nullptr);
+    LineTo(hdc, nClientWidth, STATUS_BAR_HEIGHT - 1);
+
+    SelectObject(hdc, hPenLight);
+    MoveToEx(hdc, 0, 0, nullptr);
+    LineTo(hdc, nClientWidth, 0);
+
+    SelectObject(hdc, hOldPen);
+    DeleteObject(hPenDark);
+    DeleteObject(hPenLight);
+
+    int nRemaining = g_nMines - g_nFlaggedCount;
+    if (nRemaining < 0) nRemaining = 0;
+
+    WCHAR szText[64];
+    swprintf_s(szText, L"剩余地雷: %d / %d  (已标记: %d)", nRemaining, g_nMines, g_nFlaggedCount);
+
+    SetBkColor(hdc, GetSysColor(COLOR_3DFACE));
+    SetTextColor(hdc, GetSysColor(COLOR_WINDOWTEXT));
+
+    SIZE sizeText;
+    GetTextExtentPoint32W(hdc, szText, (int)wcslen(szText), &sizeText);
+    int nX = (nClientWidth - sizeText.cx) / 2;
+    int nY = (STATUS_BAR_HEIGHT - sizeText.cy) / 2;
+
+    TextOutW(hdc, nX, nY, szText, (int)wcslen(szText));
+}
+
 void DrawCell(HDC hdc, int x, int y)
 {
     RECT rect;
     rect.left = x * CELL_SIZE;
-    rect.top = y * CELL_SIZE;
+    rect.top = y * CELL_SIZE + STATUS_BAR_HEIGHT;
     rect.right = rect.left + CELL_SIZE;
     rect.bottom = rect.top + CELL_SIZE;
 
@@ -363,7 +407,7 @@ void DrawCell(HDC hdc, int x, int y)
     }
     else
     {
-        FillRect(hdc, &rect, (HBRUSH)(COLOR_BTNFACE + 1));
+        FillRect(hdc, &rect, (HBRUSH)GetSysColorBrush(COLOR_3DFACE));
 
         HPEN hPenLight = CreatePen(PS_SOLID, 1, GetSysColor(COLOR_3DHILIGHT));
         HPEN hPenDark = CreatePen(PS_SOLID, 1, GetSysColor(COLOR_3DSHADOW));
@@ -386,7 +430,16 @@ void DrawCell(HDC hdc, int x, int y)
         {
             SetBkColor(hdc, GetSysColor(COLOR_3DFACE));
             SetTextColor(hdc, RGB(255, 0, 0));
-            TextOutW(hdc, rect.left + 8, rect.top + 5, L"⚑", 1);
+            
+            HFONT hBoldFont = CreateFontW(16, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE,
+                DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                DEFAULT_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"MS Shell Dlg");
+            HFONT hOldFont = (HFONT)SelectObject(hdc, hBoldFont);
+
+            TextOutW(hdc, rect.left + 8, rect.top + 5, L"▲", 1);
+
+            SelectObject(hdc, hOldFont);
+            DeleteObject(hBoldFont);
         }
     }
 }
@@ -429,8 +482,14 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
         if (g_gameState != GAME_PLAYING)
             break;
 
-        int x = LOWORD(lParam) / CELL_SIZE;
-        int y = HIWORD(lParam) / CELL_SIZE;
+        int nMouseX = LOWORD(lParam);
+        int nMouseY = HIWORD(lParam);
+
+        if (nMouseY < STATUS_BAR_HEIGHT)
+            break;
+
+        int x = nMouseX / CELL_SIZE;
+        int y = (nMouseY - STATUS_BAR_HEIGHT) / CELL_SIZE;
 
         if (x >= g_nWidth || y >= g_nHeight)
             break;
@@ -465,8 +524,14 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
         if (g_gameState != GAME_PLAYING)
             break;
 
-        int x = LOWORD(lParam) / CELL_SIZE;
-        int y = HIWORD(lParam) / CELL_SIZE;
+        int nMouseX = LOWORD(lParam);
+        int nMouseY = HIWORD(lParam);
+
+        if (nMouseY < STATUS_BAR_HEIGHT)
+            break;
+
+        int x = nMouseX / CELL_SIZE;
+        int y = (nMouseY - STATUS_BAR_HEIGHT) / CELL_SIZE;
 
         if (x >= g_nWidth || y >= g_nHeight)
             break;
@@ -487,11 +552,12 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
         PAINTSTRUCT ps;
         HDC hdc = BeginPaint(hWnd, &ps);
 
+        RECT rectClient;
+        GetClientRect(hWnd, &rectClient);
+
         if (g_gameState == GAME_NOT_STARTED)
         {
-            RECT rect;
-            GetClientRect(hWnd, &rect);
-            FillRect(hdc, &rect, (HBRUSH)(COLOR_WINDOW + 1));
+            FillRect(hdc, &rectClient, (HBRUSH)(COLOR_WINDOW + 1));
 
             SetBkColor(hdc, GetSysColor(COLOR_WINDOW));
             SetTextColor(hdc, GetSysColor(COLOR_WINDOWTEXT));
@@ -501,6 +567,8 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
         }
         else
         {
+            DrawStatusBar(hdc, rectClient.right);
+
             for (int y = 0; y < g_nHeight; y++)
             {
                 for (int x = 0; x < g_nWidth; x++)
