@@ -10,6 +10,7 @@
 
 #define CELL_SIZE 30
 #define STATUS_BAR_HEIGHT 30
+#define ID_TIMER_GAME 1001
 
 enum GameState
 {
@@ -33,6 +34,8 @@ bool** g_pFlagged = nullptr;
 GameState g_gameState = GAME_NOT_STARTED;
 int g_nRevealedCount = 0;
 int g_nFlaggedCount = 0;
+int g_nElapsedSeconds = 0;
+HWND g_hMainWnd = nullptr;
 
 ATOM                MyRegisterClass(HINSTANCE hInstance);
 BOOL                InitInstance(HINSTANCE, int);
@@ -45,6 +48,8 @@ void FreeGame();
 void GenerateMines(int nExcludeX, int nExcludeY);
 int GetMineCount(int x, int y);
 void RevealCell(int x, int y);
+void DoubleClickReveal(int x, int y);
+int CountFlaggedAround(int x, int y);
 void CheckWin();
 void GameOver(bool bWon);
 void ResizeWindowToFit(HWND hWnd);
@@ -92,7 +97,7 @@ ATOM MyRegisterClass(HINSTANCE hInstance)
 
     wcex.cbSize = sizeof(WNDCLASSEX);
 
-    wcex.style = CS_HREDRAW | CS_VREDRAW;
+    wcex.style = CS_HREDRAW | CS_VREDRAW | CS_DBLCLKS;
     wcex.lpfnWndProc = WndProc;
     wcex.cbClsExtra = 0;
     wcex.cbWndExtra = 0;
@@ -119,6 +124,7 @@ BOOL InitInstance(HINSTANCE hInstance, int nCmdShow)
         return FALSE;
     }
 
+    g_hMainWnd = hWnd;
     ResizeWindowToFit(hWnd);
 
     ShowWindow(hWnd, nCmdShow);
@@ -168,10 +174,21 @@ void InitGame()
     g_gameState = GAME_PLAYING;
     g_nRevealedCount = 0;
     g_nFlaggedCount = 0;
+    g_nElapsedSeconds = 0;
+
+    if (g_hMainWnd)
+    {
+        KillTimer(g_hMainWnd, ID_TIMER_GAME);
+    }
 }
 
 void FreeGame()
 {
+    if (g_hMainWnd)
+    {
+        KillTimer(g_hMainWnd, ID_TIMER_GAME);
+    }
+
     if (g_pMineField)
     {
         for (int i = 0; i < g_nHeight; i++)
@@ -282,6 +299,95 @@ void RevealCell(int x, int y)
     }
 }
 
+int CountFlaggedAround(int x, int y)
+{
+    int nCount = 0;
+    for (int dy = -1; dy <= 1; dy++)
+    {
+        for (int dx = -1; dx <= 1; dx++)
+        {
+            if (dx == 0 && dy == 0) continue;
+            int nx = x + dx;
+            int ny = y + dy;
+            if (nx >= 0 && nx < g_nWidth && ny >= 0 && ny < g_nHeight)
+            {
+                if (g_pFlagged[ny][nx])
+                    nCount++;
+            }
+        }
+    }
+    return nCount;
+}
+
+void DoubleClickReveal(int x, int y)
+{
+    if (x < 0 || x >= g_nWidth || y < 0 || y >= g_nHeight)
+        return;
+    if (!g_pRevealed[y][x])
+        return;
+
+    int nValue = g_pMineField[y][x];
+    if (nValue <= 0)
+        return;
+
+    int nFlagged = CountFlaggedAround(x, y);
+    if (nFlagged != nValue)
+        return;
+
+    bool bHitMine = false;
+    for (int dy = -1; dy <= 1; dy++)
+    {
+        for (int dx = -1; dx <= 1; dx++)
+        {
+            if (dx == 0 && dy == 0) continue;
+            int nx = x + dx;
+            int ny = y + dy;
+            if (nx >= 0 && nx < g_nWidth && ny >= 0 && ny < g_nHeight)
+            {
+                if (!g_pFlagged[ny][nx] && !g_pRevealed[ny][nx])
+                {
+                    if (g_pMineField[ny][nx] == -1)
+                    {
+                        bHitMine = true;
+                    }
+                }
+            }
+        }
+    }
+
+    if (bHitMine)
+    {
+        GameOver(false);
+        InvalidateRect(g_hMainWnd, nullptr, TRUE);
+        MessageBoxW(g_hMainWnd, L"游戏失败！踩到地雷了。", L"游戏结束", MB_OK | MB_ICONEXCLAMATION);
+        return;
+    }
+
+    for (int dy = -1; dy <= 1; dy++)
+    {
+        for (int dx = -1; dx <= 1; dx++)
+        {
+            if (dx == 0 && dy == 0) continue;
+            int nx = x + dx;
+            int ny = y + dy;
+            if (nx >= 0 && nx < g_nWidth && ny >= 0 && ny < g_nHeight)
+            {
+                if (!g_pFlagged[ny][nx] && !g_pRevealed[ny][nx])
+                {
+                    RevealCell(nx, ny);
+                }
+            }
+        }
+    }
+
+    InvalidateRect(g_hMainWnd, nullptr, TRUE);
+    CheckWin();
+    if (g_gameState == GAME_WON)
+    {
+        MessageBoxW(g_hMainWnd, L"恭喜你！游戏胜利！", L"游戏结束", MB_OK | MB_ICONINFORMATION);
+    }
+}
+
 void CheckWin()
 {
     int nTotalCells = g_nWidth * g_nHeight;
@@ -295,6 +401,11 @@ void CheckWin()
 
 void GameOver(bool bWon)
 {
+    if (g_hMainWnd)
+    {
+        KillTimer(g_hMainWnd, ID_TIMER_GAME);
+    }
+
     if (bWon)
     {
         g_gameState = GAME_WON;
@@ -343,18 +454,25 @@ void DrawStatusBar(HDC hdc, int nClientWidth)
     int nRemaining = g_nMines - g_nFlaggedCount;
     if (nRemaining < 0) nRemaining = 0;
 
-    WCHAR szText[64];
-    swprintf_s(szText, L"剩余地雷: %d / %d  (已标记: %d)", nRemaining, g_nMines, g_nFlaggedCount);
+    WCHAR szTime[32];
+    int nMinutes = g_nElapsedSeconds / 60;
+    int nSeconds = g_nElapsedSeconds % 60;
+    swprintf_s(szTime, L"时间: %02d:%02d", nMinutes, nSeconds);
+
+    WCHAR szMines[64];
+    swprintf_s(szMines, L"剩余地雷: %d / %d  (已标记: %d)", nRemaining, g_nMines, g_nFlaggedCount);
 
     SetBkColor(hdc, GetSysColor(COLOR_3DFACE));
     SetTextColor(hdc, GetSysColor(COLOR_WINDOWTEXT));
 
-    SIZE sizeText;
-    GetTextExtentPoint32W(hdc, szText, (int)wcslen(szText), &sizeText);
-    int nX = (nClientWidth - sizeText.cx) / 2;
-    int nY = (STATUS_BAR_HEIGHT - sizeText.cy) / 2;
+    SIZE sizeTime;
+    GetTextExtentPoint32W(hdc, szTime, (int)wcslen(szTime), &sizeTime);
+    TextOutW(hdc, 10, (STATUS_BAR_HEIGHT - sizeTime.cy) / 2, szTime, (int)wcslen(szTime));
 
-    TextOutW(hdc, nX, nY, szText, (int)wcslen(szText));
+    SIZE sizeMines;
+    GetTextExtentPoint32W(hdc, szMines, (int)wcslen(szMines), &sizeMines);
+    int nMinesX = (nClientWidth - sizeMines.cx) / 2;
+    TextOutW(hdc, nMinesX, (STATUS_BAR_HEIGHT - sizeMines.cy) / 2, szMines, (int)wcslen(szMines));
 }
 
 void DrawCell(HDC hdc, int x, int y)
@@ -477,6 +595,15 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
         }
     }
     break;
+    case WM_TIMER:
+    {
+        if (wParam == ID_TIMER_GAME)
+        {
+            g_nElapsedSeconds++;
+            InvalidateRect(hWnd, nullptr, TRUE);
+        }
+    }
+    break;
     case WM_LBUTTONDOWN:
     {
         if (g_gameState != GAME_PLAYING)
@@ -499,6 +626,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
         if (g_nRevealedCount == 0)
         {
             GenerateMines(x, y);
+            SetTimer(hWnd, ID_TIMER_GAME, 1000, nullptr);
         }
 
         if (g_pMineField[y][x] == -1)
@@ -517,6 +645,26 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
                 MessageBoxW(hWnd, L"恭喜你！游戏胜利！", L"游戏结束", MB_OK | MB_ICONINFORMATION);
             }
         }
+    }
+    break;
+    case WM_LBUTTONDBLCLK:
+    {
+        if (g_gameState != GAME_PLAYING)
+            break;
+
+        int nMouseX = LOWORD(lParam);
+        int nMouseY = HIWORD(lParam);
+
+        if (nMouseY < STATUS_BAR_HEIGHT)
+            break;
+
+        int x = nMouseX / CELL_SIZE;
+        int y = (nMouseY - STATUS_BAR_HEIGHT) / CELL_SIZE;
+
+        if (x >= g_nWidth || y >= g_nHeight)
+            break;
+
+        DoubleClickReveal(x, y);
     }
     break;
     case WM_RBUTTONDOWN:
@@ -582,6 +730,10 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
     }
     break;
     case WM_DESTROY:
+        if (g_hMainWnd)
+        {
+            KillTimer(g_hMainWnd, ID_TIMER_GAME);
+        }
         PostQuitMessage(0);
         break;
     default:
